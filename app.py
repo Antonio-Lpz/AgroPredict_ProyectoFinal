@@ -1,130 +1,315 @@
+
 from pathlib import Path
-import os
-from datetime import datetime
+
 import joblib
 import pandas as pd
 import streamlit as st
-from groq import Groq
+
 
 BASE = Path(__file__).resolve().parent
-MODELO_PATH = BASE / "modelo_agricola.pkl"
+MODELO = BASE / "modelo_agricola.pkl"
 
-st.set_page_config(page_title="AgroPredict AI", page_icon="🌱", layout="wide")
-st.title("🌱 AgroPredict AI")
-st.caption("Sistema de clasificación de rendimiento y riesgo productivo agrícola · Sinaloa, México")
+NOMBRES_CLASES = {
+    0: "Rendimiento favorable",
+    1: "Rendimiento moderado",
+    2: "Rendimiento bajo",
+}
+
+
+st.set_page_config(
+    page_title="AgroPredict AI",
+    page_icon="🌱",
+    layout="wide",
+)
+
 
 @st.cache_resource
 def cargar_modelo():
-    if not MODELO_PATH.exists():
-        raise FileNotFoundError("No se encontró modelo_agricola.pkl. Ejecuta entrenar.py antes de iniciar la aplicación.")
-    return joblib.load(MODELO_PATH)
+    if not MODELO.exists():
+        raise FileNotFoundError(
+            "No existe modelo_agricola.pkl. Ejecuta python entrenar.py."
+        )
+
+    return joblib.load(MODELO)
+
 
 try:
     bundle = cargar_modelo()
-    modelo = bundle["model"]
-except Exception as e:
-    st.error(f"No fue posible cargar el modelo: {e}")
+except Exception as error:
+    st.error(str(error))
     st.stop()
 
-st.sidebar.header("Parámetros del cultivo")
-st.sidebar.caption("Selecciona el contexto y ajusta los indicadores agrícolas.")
-cultivo = st.sidebar.selectbox("Cultivo", bundle["crops"])
-ciclo = st.sidebar.selectbox("Ciclo agrícola", bundle["cycles"])
-modalidad = st.sidebar.selectbox("Modalidad hídrica", bundle["modalities"])
 
-valores = {}
-labels = {
-    "superficie_sembrada": ("Superficie sembrada", "ha"),
-    "superficie_cosechada": ("Superficie cosechada", "ha"),
-    "superficie_siniestrada": ("Superficie siniestrada", "ha"),
-    "precio_medio_rural": ("Precio medio rural", "$/ton"),
-}
-for campo, (label, unidad) in labels.items():
-    r = bundle["ranges"][campo]
-    minimo, maximo = float(r["min"]), float(r["max"])
-    if minimo == maximo:
-        maximo = minimo + 1.0
-    valores[campo] = st.sidebar.number_input(
-        f"{label} ({unidad})", min_value=0.0, max_value=maximo * 1.5,
-        value=min(max(float(r["median"]), 0.0), maximo * 1.5), step=max((maximo-minimo)/100, 0.1),
-        help=f"Rango observado en el entrenamiento: {minimo:,.2f} a {r['max']:,.2f}"
-    )
+st.title("🌱 AgroPredict AI")
+st.subheader("Sistema inteligente de predicción agrícola nacional")
 
-entrada = pd.DataFrame([{
-    "cultivo": cultivo, "ciclo": ciclo, "modalidad": modalidad,
-    **valores
-}])[bundle["features"]]
+st.write(
+    "Estima el rendimiento por hectárea, la producción total "
+    "y la clasificación del rendimiento utilizando datos históricos agrícolas."
+)
 
-st.subheader("Indicadores del escenario agrícola")
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Superficie sembrada", f"{valores['superficie_sembrada']:,.2f} ha")
-c2.metric("Superficie cosechada", f"{valores['superficie_cosechada']:,.2f} ha")
-c3.metric("Superficie siniestrada", f"{valores['superficie_siniestrada']:,.2f} ha")
-c4.metric("Precio medio rural", f"${valores['precio_medio_rural']:,.2f}/ton")
-
-st.markdown(f"**Cultivo:** {cultivo} &nbsp; · &nbsp; **Ciclo:** {ciclo} &nbsp; · &nbsp; **Modalidad:** {modalidad}")
-prediccion = int(modelo.predict(entrada)[0])
-probabilidades = modelo.predict_proba(entrada)[0]
-clases = list(modelo.classes_)
-prob = {int(clase): float(p) for clase, p in zip(clases, probabilidades)}
-nombres = {0: "Rendimiento favorable", 1: "Rendimiento moderado", 2: "Rendimiento bajo"}
-
-st.subheader("Diagnóstico predictivo")
-if prediccion == 0:
-    st.success(f"{nombres[prediccion]} · Probabilidad del modelo: {prob.get(0,0):.1%}")
-elif prediccion == 1:
-    st.warning(f"{nombres[prediccion]} · Probabilidad del modelo: {prob.get(1,0):.1%}")
-else:
-    st.error(f"{nombres[prediccion]} · Probabilidad del modelo: {prob.get(2,0):.1%}")
-
-st.write("**Distribución de probabilidades**")
-prob_df = pd.DataFrame({"Categoría": [nombres[k] for k in [0,1,2]], "Probabilidad": [prob.get(k,0.0) for k in [0,1,2]]})
-st.bar_chart(prob_df.set_index("Categoría"))
-st.caption("Las probabilidades son estimaciones del clasificador, no garantías de rendimiento futuro. La categoría se definió con terciles históricos por cultivo.")
+st.caption(
+    f"Fuente: {bundle['source']} | "
+    f"Último año histórico disponible: {bundle['last_year']}"
+)
 
 st.divider()
-st.subheader("🤖 Dictamen técnico generado con Groq")
 
-def obtener_api_key():
-    try:
-        return st.secrets["GROQ_API_KEY"]
-    except Exception:
-        return os.getenv("GROQ_API_KEY")
+st.header("Parámetros de predicción")
 
-if st.button("Generar dictamen / orden técnica", type="primary"):
-    api_key = obtener_api_key()
-    if not api_key:
-        st.warning("No se configuró GROQ_API_KEY. El diagnóstico de Machine Learning sigue disponible. Agrega la clave en .streamlit/secrets.toml o en los Secrets de Streamlit Cloud.")
+col1, col2 = st.columns(2)
+
+with col1:
+    estado = st.selectbox(
+        "Estado",
+        options=bundle["states"],
+    )
+
+    municipios = bundle["municipalities_by_state"].get(
+        estado,
+        [],
+    )
+
+    municipio = st.selectbox(
+        "Municipio",
+        options=municipios,
+    )
+
+    clave = f"{estado}|{municipio}"
+
+    cultivos = bundle["crops_by_location"].get(
+        clave,
+        bundle["crops"],
+    )
+
+    cultivo = st.selectbox(
+        "Cultivo",
+        options=cultivos,
+    )
+
+with col2:
+    ciclo = st.selectbox(
+        "Ciclo agrícola",
+        options=bundle["cycles"],
+    )
+
+    modalidad = st.selectbox(
+        "Modalidad hídrica",
+        options=bundle["modalities"],
+    )
+
+    superficie = st.number_input(
+        "Superficie que deseas sembrar (hectáreas)",
+        min_value=0.1,
+        max_value=10000000.0,
+        value=10.0,
+        step=1.0,
+    )
+
+
+st.divider()
+
+if st.button(
+    "Generar predicción agrícola",
+    type="primary",
+    use_container_width=True,
+):
+
+    if cultivo not in bundle["trained_crops"]:
+        st.error(
+            "Este cultivo no cuenta con registros suficientes "
+            "en la muestra utilizada para entrenar el modelo. "
+            "No es posible ofrecer una estimación confiable."
+        )
+        st.stop()
+
+    datos = pd.DataFrame([{
+        "estado": estado,
+        "municipio": municipio,
+        "cultivo": cultivo,
+        "ciclo": ciclo,
+        "modalidad": modalidad,
+        "superficie_sembrada": superficie,
+    }])
+
+    with st.spinner("Analizando información agrícola..."):
+
+        rendimiento = float(
+            bundle["regressor"].predict(datos)[0]
+        )
+
+        rendimiento = max(0.0, rendimiento)
+
+        produccion = rendimiento * superficie
+
+        clasificacion = int(
+            bundle["classifier"].predict(datos)[0]
+        )
+
+        probabilidades = bundle["classifier"].predict_proba(datos)[0]
+
+        clases_modelo = (
+            bundle["classifier"]
+            .named_steps["modelo"]
+            .classes_
+        )
+
+        posicion = list(clases_modelo).index(clasificacion)
+
+        confianza = float(
+            probabilidades[posicion] * 100
+        )
+
+        umbrales = bundle["thresholds_by_crop"].get(
+            cultivo,
+            bundle["global_thresholds"],
+        )
+
+    st.success("Predicción generada correctamente.")
+
+    st.header("Resultados de AgroPredict AI")
+
+    m1, m2, m3 = st.columns(3)
+
+    with m1:
+        st.metric(
+            "Rendimiento estimado",
+            f"{rendimiento:,.2f} ton/ha",
+        )
+
+    with m2:
+        st.metric(
+            "Producción total estimada",
+            f"{produccion:,.2f} toneladas",
+        )
+
+    with m3:
+        st.metric(
+            "Superficie considerada",
+            f"{superficie:,.2f} ha",
+        )
+
+    st.subheader("Clasificación del rendimiento")
+
+    if clasificacion == 0:
+        st.success(NOMBRES_CLASES[clasificacion])
+
+    elif clasificacion == 1:
+        st.warning(NOMBRES_CLASES[clasificacion])
+
     else:
-        try:
-            client = Groq(api_key=api_key)
-            modelos_activos = [m.id for m in client.models.list().data
-                if not any(x in m.id.lower() for x in ["whisper", "guard", "tts", "playai", "embed"])]
-            if not modelos_activos:
-                raise RuntimeError("Groq no devolvió modelos de chat disponibles para esta clave.")
-            modelo_groq = next((m for m in modelos_activos if "llama" in m.lower()), modelos_activos[0])
-            folio = "AGRO-" + datetime.now().strftime("%Y%m%d-%H%M%S")
-            datos = {
-                "cultivo": cultivo, "ciclo": ciclo, "modalidad": modalidad,
-                **{k: round(v, 3) for k,v in valores.items()},
-                "clasificacion_ml": nombres[prediccion],
-                "probabilidades": {nombres[k]: round(prob.get(k,0)*100,2) for k in [0,1,2]},
-            }
-            system_prompt = "Eres un Ingeniero Agrónomo especialista en producción agrícola de Sinaloa, México. Interpreta exclusivamente los datos proporcionados. No afirmes que mediste humedad, nutrientes, plagas o clima porque no se proporcionan esos datos. Distingue claramente una clasificación estadística histórica de un diagnóstico de campo. Si la clase es favorable, emite un dictamen breve de monitoreo. Si es moderada o baja, genera una ORDEN TÉCNICA AGRÍCOLA en Markdown con Folio, Diagnóstico, exactamente 3 acciones técnicas concretas y Equipo de Protección Personal (EPP) pertinente. Para clase baja, prioriza evaluación de campo y medidas urgentes proporcionadas, sin recomendar aplicaciones químicas específicas sin diagnóstico. No inventes datos." 
-            user_prompt = f"Folio: {folio}\nDatos del escenario: {datos}\nGenera el dictamen correspondiente a la clasificación del modelo."
-            respuesta = client.chat.completions.create(
-                model=modelo_groq,
-                messages=[{"role":"system","content":system_prompt},{"role":"user","content":user_prompt}],
-                temperature=0.3,
-                max_tokens=1000,
-            )
-            st.markdown(respuesta.choices[0].message.content)
-            st.caption(f"Modelo Groq utilizado: {modelo_groq}")
-        except Exception as e:
-            st.error(f"No se pudo generar el documento con Groq: {e}")
-            st.info("El diagnóstico de Machine Learning permanece disponible. Verifica tu API Key, cuota y conexión.")
+        st.error(NOMBRES_CLASES[clasificacion])
 
-with st.expander("Metodología y fuente de datos"):
-    st.write("El modelo se entrena con estadísticas agrícolas anuales del SIAP filtradas para Sinaloa. La etiqueta 0 corresponde al tercil superior de rendimiento histórico dentro de cada cultivo; 1 al tercil intermedio; y 2 al tercil inferior. Las entradas son superficie sembrada, cosechada, siniestrada, precio medio rural, cultivo, ciclo y modalidad.")
-    st.markdown("Fuente oficial: [Datos Abiertos Agrícolas de la DGSIAP](https://nube.agricultura.gob.mx/datosAbiertos/Agricola.php).")
-    st.write(f"Accuracy del conjunto de prueba durante entrenamiento: {bundle.get('accuracy', 0):.1%}")
+    st.metric(
+        "Confianza del clasificador",
+        f"{confianza:.2f}%",
+    )
+
+    st.caption(
+        "Esta cifra representa la confianza del clasificador, "
+        "no una probabilidad garantizada de obtener ese rendimiento."
+    )
+
+    st.subheader("Referencia histórica del cultivo")
+
+    c1, c2 = st.columns(2)
+
+    with c1:
+        st.metric(
+            "Umbral inferior",
+            f"{umbrales['p33']:.2f} ton/ha",
+        )
+
+    with c2:
+        st.metric(
+            "Umbral superior",
+            f"{umbrales['p66']:.2f} ton/ha",
+        )
+
+    st.info(
+        f"Para {superficie:,.2f} hectáreas, el sistema estima "
+        f"{produccion:,.2f} toneladas de producción total."
+    )
+
+    ubicacion = f"{municipio}, {estado}"
+
+    st.subheader("Resumen de la predicción")
+
+    resumen = pd.DataFrame([{
+        "Estado": estado,
+        "Municipio": municipio,
+        "Cultivo": cultivo,
+        "Ciclo": ciclo,
+        "Modalidad": modalidad,
+        "Superficie (ha)": superficie,
+        "Rendimiento estimado (ton/ha)": rendimiento,
+        "Producción estimada (ton)": produccion,
+        "Clasificación": NOMBRES_CLASES[clasificacion],
+        "Confianza del clasificador (%)": confianza,
+    }])
+
+    st.dataframe(
+        resumen,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.download_button(
+        "Descargar resultado CSV",
+        data=resumen.to_csv(
+            index=False,
+            encoding="utf-8-sig",
+        ),
+        file_name="prediccion_agropredict.csv",
+        mime="text/csv",
+    )
+
+    if (
+        estado + "|" + municipio
+        not in bundle["trained_locations"]
+    ):
+        st.warning(
+            "Esta ubicación está en el catálogo nacional, "
+            "pero no apareció en la muestra de entrenamiento. "
+            "La predicción debe interpretarse con especial cautela."
+        )
+
+st.divider()
+
+st.subheader("Información del modelo")
+
+st.write(
+    f"- Cobertura de estados: {len(bundle['states'])}"
+)
+
+st.write(
+    f"- Cultivos disponibles: {len(bundle['crops']):,}"
+)
+
+st.write(
+    f"- Año de evaluación temporal: {bundle['test_year']}"
+)
+
+st.write(
+    f"- Error absoluto medio de rendimiento: "
+    f"{bundle['metrics']['mae']:.3f} ton/ha"
+)
+
+st.write(
+    f"- Accuracy de clasificación: "
+    f"{bundle['metrics']['accuracy'] * 100:.2f}%"
+)
+
+with st.expander("Consideraciones de la predicción"):
+    st.write(
+        "El modelo utiliza registros históricos del SIAP. "
+        "La producción total se calcula multiplicando el rendimiento "
+        "estimado por las hectáreas indicadas."
+    )
+
+    st.write(
+        "La estimación no incorpora directamente clima, precipitación, "
+        "tipo de suelo, fertilización, plagas ni disponibilidad de agua. "
+        "Por ello, debe considerarse una estimación estadística y no "
+        "una garantía de cosecha."
+    )

@@ -1,150 +1,391 @@
+
 from __future__ import annotations
-import io, re, zipfile, unicodedata
+
+import io
+import re
+import zipfile
+import unicodedata
 from pathlib import Path
 from urllib.parse import urljoin
-import requests
+
 import pandas as pd
+import requests
 
 URL_PORTAL = "https://nube.agricultura.gob.mx/datosAbiertos/Agricola.php"
 URL_2025 = "https://nube.agricultura.gob.mx/index.php?ANIO=2025&view=10AE434F-A2158368-A120BC5A-EDF4AFAA"
-SALIDA = Path(__file__).with_name("datos_agricolas.csv")
-ANIOS_MIN = 2003
+
+BASE = Path(__file__).resolve().parent
+SALIDA = BASE / "datos_agricolas.csv"
+ANIO_INICIAL = 2003
+ANIO_FINAL = 2025
+
+COLUMNAS_NUMERICAS = [
+    "superficie_sembrada",
+    "superficie_cosechada",
+    "superficie_siniestrada",
+    "produccion_ton",
+    "rendimiento",
+    "precio_medio_rural",
+]
 
 
-def normalizar(texto: object) -> str:
-    s = str(texto).strip().lower()
-    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
-    return re.sub(r"[^a-z0-9]+", "", s)
+def normalizar(texto):
+    texto = str(texto).strip().lower()
+    texto = unicodedata.normalize("NFKD", texto)
+    texto = texto.encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]", "", texto)
 
 
-def localizar_columnas(df: pd.DataFrame) -> dict[str, str]:
-    """Mapea encabezados SIAP antiguos y nuevos sin confundir Idestado con Nomestado."""
-    cols = {normalizar(c): c for c in df.columns}
+def localizar_columnas(df):
+    columnas = {normalizar(col): col for col in df.columns}
+
     alias = {
-        # Priorizar nombres descriptivos; nunca elegir Idestado como nombre del estado.
-        "estado": ["nomestado", "estado", "entidad", "entidadfederativa"],
-        "municipio": ["nommunicipio", "municipio"],
-        "cultivo": ["nomcultivo", "cultivo", "producto"],
-"anio": ["anio", "ano", "cicloagricola"],
-        "ciclo": ["nomcicloproductivo", "nomciclo", "ciclo", "cicloproductivo"],
-        "modalidad": ["nommodalidad", "modalidad", "modalidadhidrica"],
-        "superficie_sembrada": ["sembrada", "superficiesembrada", "sembradaha"],
-        "superficie_cosechada": ["cosechada", "superficiecosechada", "cosechadaha"],
-        "superficie_siniestrada": ["siniestrada", "superficiesiniestrada", "siniestradaha"],
-        "produccion_ton": ["volumenproduccion", "produccionton", "produccion"],
-        "rendimiento": ["rendimiento", "rendimientotonha"],
-        # En los archivos oficiales el campo suele llamarse simplemente Precio.
-        "precio_medio_rural": ["preciomediorural", "preciomedioruralpesoston", "pmr", "precio"],
+        "estado": [
+            "nomestado",
+            "nombreestado",
+            "estado",
+            "entidad",
+            "entidadfederativa",
+        ],
+        "municipio": [
+            "nommunicipio",
+            "nombremunicipio",
+            "municipio",
+        ],
+        "cultivo": [
+            "nomcultivo",
+            "nombrecultivo",
+            "cultivo",
+            "producto",
+        ],
+        "anio": [
+            "anio",
+            "ano",
+            "year",
+        ],
+        "ciclo": [
+            "nomcicloproductivo",
+            "nomciclo",
+            "ciclo",
+            "cicloproductivo",
+        ],
+        "modalidad": [
+            "nommodalidad",
+            "modalidad",
+            "modalidadhidrica",
+        ],
+        "superficie_sembrada": [
+            "superficiesembrada",
+            "sembrada",
+            "sembradaha",
+        ],
+        "superficie_cosechada": [
+            "superficiecosechada",
+            "cosechada",
+            "cosechadaha",
+        ],
+        "superficie_siniestrada": [
+            "superficiesiniestrada",
+            "siniestrada",
+            "siniestradaha",
+        ],
+        "produccion_ton": [
+            "volumenproduccion",
+            "produccionton",
+            "produccion",
+        ],
+        "rendimiento": [
+            "rendimiento",
+            "rendimientotonha",
+        ],
+        "precio_medio_rural": [
+            "preciomediorural",
+            "preciomedioruralpesoston",
+            "pmr",
+            "precio",
+        ],
     }
-    found = {}
+
+    encontrados = {}
+
     for destino, opciones in alias.items():
         for opcion in opciones:
-            if opcion in cols:
-                found[destino] = cols[opcion]
+            if opcion in columnas:
+                encontrados[destino] = columnas[opcion]
                 break
-    return found
+
+    return encontrados
 
 
-def leer_archivo(contenido: bytes) -> pd.DataFrame:
+def leer_archivo(contenido):
     if contenido[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(contenido)) as z:
-            candidatos = [n for n in z.namelist() if n.lower().endswith((".csv", ".txt"))]
+        with zipfile.ZipFile(io.BytesIO(contenido)) as archivo_zip:
+            candidatos = [
+                nombre
+                for nombre in archivo_zip.namelist()
+                if nombre.lower().endswith((".csv", ".txt"))
+            ]
+
             if not candidatos:
-                raise ValueError("El ZIP no contiene CSV/TXT")
-            contenido = z.read(candidatos[0])
+                raise ValueError("El archivo ZIP no contiene CSV o TXT.")
+
+            contenido = archivo_zip.read(candidatos[0])
+
     errores = []
-    for encoding in ("utf-8-sig", "latin1"):
+
+    for encoding in ["utf-8-sig", "latin1"]:
         try:
-            return pd.read_csv(io.BytesIO(contenido), sep=None, engine="python", encoding=encoding)
-        except Exception as exc:
-            errores.append(str(exc))
-    raise ValueError("No se pudo interpretar el archivo: " + " | ".join(errores))
+            return pd.read_csv(
+                io.BytesIO(contenido),
+                sep=None,
+                engine="python",
+                encoding=encoding,
+                dtype=str,
+            )
+        except Exception as error:
+            errores.append(str(error))
+
+    raise ValueError(
+        "No fue posible leer el archivo: " + " | ".join(errores)
+    )
 
 
-def obtener_urls() -> list[tuple[int, str]]:
-    print("Consultando el catálogo oficial DGSIAP...")
-    r = requests.get(URL_PORTAL, timeout=60, headers={"User-Agent": "AgroPredictAI/1.0"})
-    r.raise_for_status()
-    html = r.text
+def obtener_urls():
+    print("Consultando el catálogo de datos abiertos del SIAP...")
+
+    respuesta = requests.get(
+        URL_PORTAL,
+        timeout=60,
+        headers={"User-Agent": "AgroPredictAI/1.0"},
+    )
+
+    respuesta.raise_for_status()
+
     encontrados = {}
-    # Enlaces anuales de descarga que el portal publica en sus anclas.
-    for href in re.findall(r'''href=["']([^"']*ANIO=\d+[^"']*)["']''', html, flags=re.I):
-        url = urljoin(URL_PORTAL, href.replace("&amp;", "&"))
-        m = re.search(r"ANIO=(\d+)", url, re.I)
-        if m:
-            anio = int(m.group(1))
-            if ANIOS_MIN <= anio <= 2025:
+
+    enlaces = re.findall(
+        r'''href=["']([^"']*ANIO=\d+[^"']*)["']''',
+        respuesta.text,
+        flags=re.IGNORECASE,
+    )
+
+    for enlace in enlaces:
+        enlace = enlace.replace("&amp;", "&")
+        url = urljoin(URL_PORTAL, enlace)
+
+        coincidencia = re.search(r"ANIO=(\d+)", url, flags=re.IGNORECASE)
+
+        if coincidencia:
+            anio = int(coincidencia.group(1))
+
+            if ANIO_INICIAL <= anio <= ANIO_FINAL:
                 encontrados[anio] = url
+
     encontrados.setdefault(2025, URL_2025)
+
     return sorted(encontrados.items())
 
 
-def principal() -> None:
-    urls = obtener_urls()
-    sesiones = requests.Session()
-    sesiones.headers.update({"User-Agent": "AgroPredictAI/1.0 (uso académico)"})
-    normalizados = []
+def limpiar_texto(serie):
+    return (
+        serie.astype(str)
+        .str.strip()
+        .replace(
+            {
+                "": pd.NA,
+                "nan": pd.NA,
+                "None": pd.NA,
+                "NULL": pd.NA,
+            }
+        )
+    )
+
+
+def convertir_numero(serie):
+    texto = serie.astype(str).str.strip()
+
+    texto = texto.str.replace(",", "", regex=False)
+    texto = texto.str.replace("$", "", regex=False)
+    texto = texto.str.replace(" ", "", regex=False)
+
+    return pd.to_numeric(texto, errors="coerce")
+
+
+def procesar_anio(anio, url, sesion):
+    print(f"\nDescargando información del año {anio}...")
+
+    respuesta = sesion.get(url, timeout=120)
+    respuesta.raise_for_status()
+
+    df = leer_archivo(respuesta.content)
+    mapa = localizar_columnas(df)
+
+    requeridas = [
+        "estado",
+        "municipio",
+        "cultivo",
+        "superficie_sembrada",
+        "superficie_cosechada",
+        "superficie_siniestrada",
+        "produccion_ton",
+        "rendimiento",
+        "precio_medio_rural",
+    ]
+
+    faltantes = [col for col in requeridas if col not in mapa]
+
+    if faltantes:
+        print("Archivo omitido. Faltan columnas:", faltantes)
+        print("Encabezados encontrados:", list(df.columns)[:30])
+        return None
+
+    salida = pd.DataFrame()
+
+    for destino, columna_original in mapa.items():
+        salida[destino] = df[columna_original]
+
+    salida["estado"] = limpiar_texto(salida["estado"])
+    salida["municipio"] = limpiar_texto(salida["municipio"])
+    salida["cultivo"] = limpiar_texto(salida["cultivo"])
+
+    salida = salida.dropna(
+        subset=["estado", "municipio", "cultivo"]
+    )
+
+    salida = salida[
+        ~salida["estado"].str.lower().isin(
+            ["nacional", "total nacional", "no especificado"]
+        )
+    ]
+
+    salida = salida[
+        ~salida["municipio"].str.lower().isin(
+            ["no especificado", "nacional", "total"]
+        )
+    ]
+
+    if "anio" in salida.columns:
+        salida["anio"] = convertir_numero(salida["anio"])
+        salida["anio"] = salida["anio"].fillna(anio).astype(int)
+    else:
+        salida["anio"] = anio
+
+    for columna in COLUMNAS_NUMERICAS:
+        salida[columna] = convertir_numero(salida[columna])
+
+    for columna in ["ciclo", "modalidad"]:
+        if columna not in salida.columns:
+            salida[columna] = "No especificado"
+
+        salida[columna] = limpiar_texto(salida[columna])
+        salida[columna] = salida[columna].fillna("No especificado")
+
+    salida = salida.dropna(
+        subset=COLUMNAS_NUMERICAS
+    )
+
+    salida = salida[
+        (salida["superficie_sembrada"] > 0)
+        & (salida["rendimiento"] > 0)
+    ]
+
+    salida["fuente"] = "SIAP-DGSIAP Datos Abiertos"
+
+    columnas_finales = [
+        "estado",
+        "municipio",
+        "cultivo",
+        "anio",
+        "ciclo",
+        "modalidad",
+        "superficie_sembrada",
+        "superficie_cosechada",
+        "superficie_siniestrada",
+        "produccion_ton",
+        "rendimiento",
+        "precio_medio_rural",
+        "fuente",
+    ]
+
+    salida = salida[columnas_finales]
+
+    print(f"Registros válidos: {len(salida):,}")
+    print(f"Estados encontrados: {salida['estado'].nunique()}")
+    print(f"Municipios encontrados: {salida['municipio'].nunique()}")
+
+    return salida
+
+
+def principal():
+    try:
+        urls = obtener_urls()
+    except Exception as error:
+        raise SystemExit(
+            f"No fue posible consultar el portal SIAP: {error}"
+        )
+
+    if not urls:
+        raise SystemExit(
+            "No se encontraron enlaces de descarga en el portal SIAP."
+        )
+
+    sesion = requests.Session()
+    sesion.headers.update(
+        {"User-Agent": "AgroPredictAI/1.0 (proyecto académico)"}
+    )
+
+    conjuntos = []
+
     for anio, url in urls:
         try:
-            print(f"Descargando SIAP {anio}: {url}")
-            resp = sesiones.get(url, timeout=120)
-            resp.raise_for_status()
-            df = leer_archivo(resp.content)
-            mapa = localizar_columnas(df)
-            requeridas = ["cultivo", "superficie_sembrada", "superficie_cosechada", "superficie_siniestrada", "produccion_ton", "rendimiento", "precio_medio_rural"]
-            faltantes = [x for x in requeridas if x not in mapa]
-            if faltantes:
-                print(f"  Omitido: no se identificaron columnas {faltantes}. Encabezados: {list(df.columns)[:25]}")
-                continue
-            salida = pd.DataFrame()
-            for campo, original in mapa.items():
-                salida[campo] = df[original]
-            if "estado" in mapa:
-                estado = salida["estado"].astype(str).map(normalizar)
-                mascara = estado.eq("sinaloa")
-                # Algunos cierres recientes pueden incluir clave estatal en vez del nombre.
-                if not mascara.any() and "Idestado" in df.columns:
-                    id_estado = pd.to_numeric(df["Idestado"], errors="coerce")
-                    mascara = id_estado.eq(25)  # Clave INEGI de Sinaloa
-                salida = salida.loc[mascara].copy()
-            elif "Idestado" in df.columns:
-                id_estado = pd.to_numeric(df["Idestado"], errors="coerce")
-                mascara = id_estado.eq(25)
-                salida = pd.DataFrame({campo: df.loc[mascara, original] for campo, original in mapa.items()})
-            else:
-                print("  Omitido: el archivo no incluye nombre ni clave de estado para filtrar Sinaloa.")
-                continue
-            if salida.empty:
-                muestra = df[mapa["estado"]].dropna().astype(str).unique()[:8] if "estado" in mapa else []
-                print(f"  Sin registros de Sinaloa. Valores de estado observados: {list(muestra)}")
-                continue
-            if "anio" in salida:
-                salida["anio"] = pd.to_numeric(salida["anio"], errors="coerce").fillna(anio).astype(int)
-            else:
-                salida["anio"] = anio
-            for c in ["superficie_sembrada", "superficie_cosechada", "superficie_siniestrada", "produccion_ton", "rendimiento", "precio_medio_rural"]:
-                salida[c] = pd.to_numeric(salida[c].astype(str).str.replace(",", "", regex=False), errors="coerce")
-            if "municipio" not in salida: salida["municipio"] = "No especificado"
-            if "ciclo" not in salida: salida["ciclo"] = "No especificado"
-            if "modalidad" not in salida: salida["modalidad"] = "No especificado"
-            salida["estado"] = "Sinaloa"
-            salida["fuente"] = "SIAP-DGSIAP Datos Abiertos"
-            normalizados.append(salida)
-            print(f"  Registros Sinaloa: {len(salida):,}")
-        except Exception as exc:
-            print(f"  Error en {anio}: {exc}")
-    if not normalizados:
-        raise SystemExit("No se pudo descargar/normalizar ningún CSV. Consulta el portal SIAP y revisa la conexión.")
-    final = pd.concat(normalizados, ignore_index=True)
-    final = final.dropna(subset=["cultivo", "superficie_sembrada", "superficie_cosechada", "superficie_siniestrada", "produccion_ton", "rendimiento", "precio_medio_rural"])
-    final = final[(final["rendimiento"] > 0) & (final["superficie_sembrada"] > 0)]
+            datos = procesar_anio(anio, url, sesion)
+
+            if datos is not None and not datos.empty:
+                conjuntos.append(datos)
+
+        except Exception as error:
+            print(f"No se pudo procesar {anio}: {error}")
+
+    if not conjuntos:
+        raise SystemExit(
+            "No se obtuvo información válida. Revisa la conexión y "
+            "la estructura de los archivos publicados por el SIAP."
+        )
+
+    final = pd.concat(conjuntos, ignore_index=True)
+
     final = final.drop_duplicates()
-    final.to_csv(SALIDA, index=False, encoding="utf-8-sig")
-    print(f"\nListo: {SALIDA}")
-    print(f"Registros reales SIAP de Sinaloa: {len(final):,}")
-    print(f"Años: {final['anio'].min()}–{final['anio'].max()}")
-    print(f"Cultivos distintos: {final['cultivo'].nunique()}")
-    print("No se añadieron filas sintéticas.")
+
+    final = final.sort_values(
+        ["estado", "municipio", "cultivo", "anio"]
+    )
+
+    final.to_csv(
+        SALIDA,
+        index=False,
+        encoding="utf-8-sig",
+    )
+
+    print("\n" + "=" * 55)
+    print("DESCARGA Y PREPARACIÓN TERMINADA")
+    print("=" * 55)
+    print(f"Archivo generado: {SALIDA}")
+    print(f"Registros: {len(final):,}")
+    print(f"Estados: {final['estado'].nunique()}")
+    print(f"Municipios: {final['municipio'].nunique()}")
+    print(f"Cultivos: {final['cultivo'].nunique()}")
+    print(f"Años: {final['anio'].min()} a {final['anio'].max()}")
+
+    print("\nEstados disponibles:")
+    print(
+        final.groupby("estado")["municipio"]
+        .nunique()
+        .sort_values(ascending=False)
+        .to_string()
+    )
+
+    print("\nNo se agregaron registros sintéticos.")
+
 
 if __name__ == "__main__":
-    principal() 
+    principal()
